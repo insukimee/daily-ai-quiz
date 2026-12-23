@@ -7,7 +7,10 @@
 ## 플레이
 
 - 라이브: https://insukimee.github.io/daily-ai-quiz/
-- 단일 HTML 파일(`index.html`)로 동작하며 외부 리소스·서버가 필요 없습니다.
+- 단일 HTML 파일(`index.html`)로 동작하며 별도 서버가 필요 없습니다.
+- 원스토어 앱 안에서는 공식 ONE store H5 Game SDK v1.2.0(`https://h5sdk.onestore.net/lib/v1.2.0/onestore-h5-sdk.min.js`)을
+  ES 모듈로 불러와 초기화(`createSDK` → `initializeAsync` → `setLoadingProgress(100)` → `startGameAsync`)합니다.
+  일반 브라우저에서는 SDK 없이 그대로 동작합니다.
 
 ## 기능
 

@@ -11,6 +11,13 @@
    on the field, or arrow keys. */
 
 :root {
+  /* Safe-area insets. Defaults to the OS notch insets; once the ONE store H5 SDK
+     initializeAsync() resolves, --safe-* becomes max(env(), safeArea px) from the app. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
   --ink: #3B2A1A;
   --ink-soft: #6B5540;
   --wood: #B9773E;
@@ -112,7 +119,7 @@ button { font-family: inherit; color: inherit; }
   position: absolute;
   top: 0; left: 0; right: 0;
   z-index: 8;
-  padding: calc(6px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 0 calc(8px + env(safe-area-inset-left));
+  padding: calc(6px + var(--safe-top)) calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left));
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -376,7 +383,7 @@ button { font-family: inherit; color: inherit; }
 .pad {
   position: absolute;
   left: 50%;
-  bottom: calc(8px + env(safe-area-inset-bottom));
+  bottom: calc(8px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 8;
   display: flex;
@@ -504,7 +511,7 @@ button { font-family: inherit; color: inherit; }
 .sheet {
   position: absolute;
   left: 8px; right: 8px;
-  bottom: calc(8px + env(safe-area-inset-bottom));
+  bottom: calc(8px + var(--safe-bottom));
   background: var(--paper);
   border: 2.5px solid var(--wood);
   border-radius: 22px;
@@ -618,7 +625,7 @@ button { font-family: inherit; color: inherit; }
 .menu-inner {
   width: 100%;
   max-width: 460px;
-  padding: calc(14px + env(safe-area-inset-top)) 16px calc(14px + env(safe-area-inset-bottom));
+  padding: calc(14px + var(--safe-top)) 16px calc(14px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -735,7 +742,7 @@ button { font-family: inherit; color: inherit; }
 
 /* short screens */
 @media (max-height: 700px) {
-  .hud { padding-top: calc(4px + env(safe-area-inset-top)); gap: 2px; }
+  .hud { padding-top: calc(4px + var(--safe-top)); gap: 2px; }
   .hud-row { gap: 4px; }
   .hud-chip, .combo-pill { font-size: 12px; padding: 3px 7px; }
   .menu-btn { width: 42px; height: 36px; }
@@ -751,6 +758,125 @@ button { font-family: inherit; color: inherit; }
   .stage-btn { min-height: 58px; padding: 8px 10px; }
 }
 </style>
+
+<!-- ======================================================================
+     ONE store H5 Game SDK v1.2.0 — official guide
+     https://onestore-dev.gitbook.io/dev/tools/web-sdk
+     Loaded as an ES module at the top level of the game document, before the
+     game script (also type="module"). Outside the ONE store app (regular
+     browser) initializeAsync() resolves with { err: "Platform Not Supported" }
+     and the game simply keeps running with no SDK features.
+     ====================================================================== -->
+<script type="module">
+import { createSDK } from "https://h5sdk.onestore.net/lib/v1.2.0/onestore-h5-sdk.min.js";
+
+(function () {
+  "use strict";
+
+  var BOOT_GUARD_MS = 6000; // outer guard on top of the SDK's own 3s core.getConfig timeout
+  var sdk = null;
+  var booted = false;
+
+  function warn(msg, err) {
+    try { console.warn("[ONEstoreH5] " + msg + (err ? " (" + err + ")" : "")); } catch (e) {}
+  }
+
+  // Both scripts are type="module": the SDK may resolve before the game script has run.
+  // Route every call into the game through whenGame() (official skill checklist A21).
+  function whenGame(fn) {
+    var g = window.__daGame;
+    if (g) {
+      try { fn(g); } catch (e) { warn("game hook error", e && e.message); }
+      return;
+    }
+    document.addEventListener("DOMContentLoaded", function () {
+      g = window.__daGame;
+      if (g) { try { fn(g); } catch (e) { warn("game hook error", e && e.message); } }
+    }, { once: true });
+  }
+
+  function applySafeArea(area) {
+    if (!area) return;
+    var root = document.documentElement;
+    var sides = ["top", "right", "bottom", "left"];
+    for (var i = 0; i < sides.length; i++) {
+      var side = sides[i];
+      var px = Number(area[side]);
+      if (!isFinite(px) || px < 0) px = 0;
+      // keep the OS notch inset, never go below the SDK-reported system-bar inset
+      root.style.setProperty(
+        "--safe-" + side,
+        "max(env(safe-area-inset-" + side + ", 0px), " + Math.round(px) + "px)"
+      );
+    }
+    try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+  }
+
+  function hostPause() {
+    whenGame(function (g) { g.hostPause(); });
+  }
+  function hostResume(ev) {
+    var silent = ev && typeof ev.ringerSilent === "boolean" ? ev.ringerSilent : null;
+    whenGame(function (g) { g.hostResume(silent); });
+  }
+
+  try {
+    sdk = createSDK();
+  } catch (e) {
+    warn("createSDK failed - running without SDK", e && e.message);
+    return;
+  }
+
+  /* ---- Lifecycle listeners: registered BEFORE initializeAsync() (guide 03) ---- */
+  try {
+    sdk.on("pause", function () { hostPause(); });          // reason: background | ad | payment
+    sdk.on("resume", function (ev) { hostResume(ev); });    // ev.ringerSilent only when changed
+    sdk.on("exit", function () {
+      // Save only, synchronously, within 0.5s. The game writes every change straight to
+      // localStorage (da_* keys), so nothing is pending. Never call quit() here.
+      whenGame(function (g) { g.hostSave(); });
+    });
+    sdk.onBackPressed(function () {
+      // Must be synchronous (app waits 200ms). false = not consumed -> app's exit popup.
+      return false;
+    });
+  } catch (e) {
+    warn("listener setup failed", e && e.message);
+  }
+
+  /* ---- Boot flow: initializeAsync -> setLoadingProgress(100) -> startGameAsync ---- */
+  var guard = setTimeout(function () {
+    if (!booted) warn("boot guard timeout - game keeps running without ONE store features");
+  }, BOOT_GUARD_MS);
+
+  sdk.initializeAsync().then(function (info) {
+    clearTimeout(guard);
+    if (info && info.err) {
+      // Unsupported environment (regular browser etc.): resolves with err, does not reject.
+      warn("platform not supported - running without SDK: " + info.err);
+      return;
+    }
+    booted = true;
+    if (info) {
+      applySafeArea(info.safeArea);
+      if (typeof info.ringerSilent === "boolean") {
+        whenGame(function (g) { g.hostApplyRingerSilent(info.ringerSilent); });
+      }
+    }
+    try { sdk.setLoadingProgress(100); } catch (e) {}
+    return sdk.startGameAsync().then(function () {
+      // Native loading screen removed — the game screen (already rendered) is visible.
+      booted = true;
+    }).catch(function (e) {
+      warn("startGameAsync failed - game keeps running", e && (e.reason || e.message));
+    });
+  }).catch(function (e) {
+    clearTimeout(guard);
+    // e.g. reason "timeout" inside a non-ONE store iframe: the game keeps running.
+    warn("initializeAsync failed - running without SDK", e && (e.reason || e.message));
+  });
+})();
+</script>
 </head>
 <body>
 <div id="app">
@@ -898,7 +1024,8 @@ button { font-family: inherit; color: inherit; }
   </div>
 </div>
 
-<script>
+<!-- type="module": deferred so the ONE store SDK module above runs first (official guide 02). -->
+<script type="module">
 (function () {
   "use strict";
 
@@ -2136,6 +2263,7 @@ button { font-family: inherit; color: inherit; }
   }
 
   function playBeep(ok) {
+    if (hostPaused || ringerSilent) return;
     try {
       var Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
@@ -2208,6 +2336,41 @@ button { font-family: inherit; color: inherit; }
   var held = { left: false, right: false, up: false, down: false };
   var stick = { active: false, id: null, sx: 0, sy: 0, x: 0, y: 0 };
   var drag = { active: false, id: null, sx: 0, sy: 0 };
+
+  /* ---------- ONE store H5 host lifecycle (pause / resume / exit / ringerSilent) ---------- */
+
+  var hostPaused = false;
+  var hostPauseAt = 0;
+  var ringerSilent = false;
+
+  function hostPause() {
+    if (hostPaused) return;
+    hostPaused = true;
+    hostPauseAt = Date.now();
+    clearHeld();
+    state.dog.moving = false;
+    state.lastFrame = 0;
+  }
+  function hostResume(silent) {
+    if (typeof silent === "boolean") ringerSilent = silent;
+    if (!hostPaused) return;
+    hostPaused = false;
+    if (hostPauseAt) {
+      var pausedFor = Date.now() - hostPauseAt;
+      hostPauseAt = 0;
+      // Time spent paused in the background should not eat the answer speed bonus.
+      if (state.phase === "play" && state.qStart) state.qStart += pausedFor;
+    }
+    state.lastFrame = 0;
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(frame);
+  }
+  function hostSave() {
+    // Every change is already written synchronously to localStorage (da_* keys), so the
+    // exit listener (must finish within 0.5s) has nothing pending to flush.
+  }
+  function hostApplyRingerSilent(silent) {
+    if (typeof silent === "boolean") ringerSilent = silent;
+  }
 
   /* ---------- Layout ---------- */
 
@@ -3491,6 +3654,7 @@ button { font-family: inherit; color: inherit; }
   }
 
   function frame(ts) {
+    if (hostPaused) { state.lastFrame = 0; return; }
     var dt = 0.016;
     if (state.lastFrame && ts) dt = Math.min(0.05, Math.max(0.001, (ts - state.lastFrame) / 1000));
     state.lastFrame = ts || 0;
@@ -3758,7 +3922,13 @@ button { font-family: inherit; color: inherit; }
     hold: function (dir, on) { held[dir] = !!on; },
     setStick: function (x, y) {
       stick.x = x; stick.y = y; stick.active = (x !== 0 || y !== 0);
-    }
+    },
+    hostPause: hostPause,
+    hostResume: hostResume,
+    hostSave: hostSave,
+    hostApplyRingerSilent: hostApplyRingerSilent,
+    isHostPaused: function () { return hostPaused; },
+    isRingerSilent: function () { return ringerSilent; }
   };
 
   init();
